@@ -29,6 +29,90 @@ function fakeTransport(responses) {
     };
 }
 
+test("updates a published comment with PUT, preserving Markdown and its existing identity", async () => {
+    const markdown = "    code\n\n**Edited**  \nnext line\n";
+    const updated = {
+        id: 10,
+        content: {raw: markdown},
+        inline: {path: "app.js", to: 1},
+        parent: {id: 5},
+    };
+    const fake = fakeTransport([{statusCode: 200, body: JSON.stringify(updated)}]);
+    const client = new BitbucketClient("dev@example.com", "token", fake.transport);
+    assert.deepEqual(await client.updateComment(repository, 42, 10, markdown), updated);
+    assert.equal(fake.calls[0].method, "PUT");
+    assert.equal(
+        fake.calls[0].url,
+        "https://api.bitbucket.org/2.0/repositories/iptvplatform/iptv-dashboard/pullrequests/42/comments/10",
+    );
+    assert.deepEqual(JSON.parse(fake.calls[0].body), {content: {raw: markdown}});
+    assert.equal(fake.calls[0].headers["Content-Type"], "application/json");
+});
+
+test("comment updates reject invalid IDs and empty or oversized content before sending", async () => {
+    const fake = fakeTransport([]);
+    const client = new BitbucketClient("dev@example.com", "token", fake.transport);
+    for (const id of [
+        0,
+        -1,
+        1.5,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.MAX_SAFE_INTEGER + 1,
+        "10",
+        "../10",
+    ]) {
+        assert.throws(
+            () => client.updateComment(repository, 42, id, "Edited"),
+            /Invalid pull request comment ID/,
+        );
+    }
+    for (const markdown of ["", " \t\n", "a".repeat(10_001)]) {
+        assert.throws(
+            () => client.updateComment(repository, 42, 10, markdown),
+            /Comments must contain 1–10,000 characters/,
+        );
+    }
+    assert.equal(fake.calls.length, 0);
+    const markdown = "a".repeat(10_000);
+    fake.transport = async (_url, _method, _headers, body) => ({
+        statusCode: 200,
+        body: JSON.stringify({id: 10, ...JSON.parse(body)}),
+    });
+    const boundaryClient = new BitbucketClient(
+        "dev@example.com",
+        "token",
+        fake.transport,
+    );
+    assert.equal(
+        (await boundaryClient.updateComment(repository, 42, 10, markdown)).content.raw,
+        markdown,
+    );
+});
+
+test("comment updates surface permission, missing comment, and network failures", async () => {
+    const fake = fakeTransport([
+        {statusCode: 403, body: JSON.stringify({error: {message: "Permission denied."}})},
+        {statusCode: 404, body: JSON.stringify({error: {message: "Comment not found."}})},
+    ]);
+    const client = new BitbucketClient("dev@example.com", "token", fake.transport);
+    await assert.rejects(
+        client.updateComment(repository, 42, 10, "Edit"),
+        /HTTP 403: Permission denied/,
+    );
+    await assert.rejects(
+        client.updateComment(repository, 42, 10, "Edit"),
+        /HTTP 404: Comment not found/,
+    );
+    const offline = new BitbucketClient("dev@example.com", "token", async () => {
+        throw new Error("Network unavailable");
+    });
+    await assert.rejects(
+        offline.updateComment(repository, 42, 10, "Edit"),
+        /Network unavailable/,
+    );
+});
+
 test("deletes a published comment using its PR endpoint and accepts an empty 204 response", async () => {
     const fake = fakeTransport([{statusCode: 204, body: ""}]);
     const client = new BitbucketClient("dev@example.com", "token", fake.transport);

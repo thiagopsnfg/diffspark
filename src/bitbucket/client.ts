@@ -260,6 +260,29 @@ export class BitbucketClient {
         });
     }
 
+    updateComment(
+        repository: BitbucketRepository,
+        pullRequestId: number,
+        commentId: number,
+        markdown: string,
+    ): Promise<PullRequestComment> {
+        if (!Number.isSafeInteger(commentId) || commentId <= 0) {
+            throw new Error("Invalid pull request comment ID.");
+        }
+        if (!markdown.trim() || markdown.length > 10_000) {
+            throw new Error("Comments must contain 1–10,000 characters.");
+        }
+        const path = this.pullRequestPath(
+            repository,
+            pullRequestId,
+            `/comments/${commentId}`,
+        );
+        return this.request(new URL(path, API_ORIGIN).toString(), {
+            method: "PUT",
+            body: {content: {raw: markdown}},
+        });
+    }
+
     async approve(repository: BitbucketRepository, pullRequestId: number): Promise<void> {
         const path = this.pullRequestPath(repository, pullRequestId, "/approve");
         this.rememberAccountId(

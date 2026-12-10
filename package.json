@@ -111,6 +111,19 @@
         "command": "bitbucketPrReviewer.replyDiffComment"
       },
       {
+        "title": "Edit comment",
+        "command": "bitbucketPrReviewer.editDiffComment",
+        "icon": "$(edit)"
+      },
+      {
+        "title": "Save",
+        "command": "bitbucketPrReviewer.saveDiffComment"
+      },
+      {
+        "title": "Cancel",
+        "command": "bitbucketPrReviewer.cancelDiffCommentEdit"
+      },
+      {
         "title": "Delete comment",
         "command": "bitbucketPrReviewer.deleteDiffComment",
         "icon": "$(trash)"
@@ -296,6 +309,18 @@
     "menus": {
       "commandPalette": [
         {
+          "command": "bitbucketPrReviewer.editDiffComment",
+          "when": "false"
+        },
+        {
+          "command": "bitbucketPrReviewer.saveDiffComment",
+          "when": "false"
+        },
+        {
+          "command": "bitbucketPrReviewer.cancelDiffCommentEdit",
+          "when": "false"
+        },
+        {
           "command": "bitbucketPrReviewer.deleteDiffComment",
           "when": "false"
         },
@@ -364,12 +389,27 @@
       ],
       "comments/comment/title": [
         {
-          "command": "bitbucketPrReviewer.deleteDiffComment",
+          "command": "bitbucketPrReviewer.editDiffComment",
           "group": "inline@1",
+          "when": "commentController == diffspark && comment == diffsparkOwnComment"
+        },
+        {
+          "command": "bitbucketPrReviewer.deleteDiffComment",
+          "group": "inline@2",
           "when": "commentController == diffspark && comment == diffsparkOwnComment"
         }
       ],
       "comments/comment/context": [
+        {
+          "command": "bitbucketPrReviewer.saveDiffComment",
+          "group": "inline@1",
+          "when": "commentController == diffspark && comment == diffsparkEditingComment"
+        },
+        {
+          "command": "bitbucketPrReviewer.cancelDiffCommentEdit",
+          "group": "inline@2",
+          "when": "commentController == diffspark && comment == diffsparkEditingComment"
+        },
         {
           "command": "bitbucketPrReviewer.aiSuggestionReplace",
           "group": "inline@1",

@@ -89,6 +89,7 @@ interface DiffMetadata {
 interface DiffComment extends vscode.Comment {
     bitbucketId: number;
     thread: vscode.CommentThread;
+    edit?: {original: vscode.Comment["body"]; saving: boolean};
 }
 
 type AiCommentKind = "loading" | "suggestion" | "draft";
@@ -207,7 +208,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         provider.setAuthor(author);
     };
 
-    const runAction = async (action: () => Promise<void>): Promise<void> => {
+    const runAction = async (action: () => void | Promise<void>): Promise<void> => {
         try {
             await action();
         } catch (error) {
@@ -596,6 +597,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         contextValue: isOwnComment ? "diffsparkOwnComment" : undefined,
     });
 
+    const resolveEditableComment = (
+        comment: DiffComment,
+        editing = false,
+    ): DiffMetadata => {
+        if (
+            comment?.contextValue !==
+                (editing ? "diffsparkEditingComment" : "diffsparkOwnComment") ||
+            !comment.thread?.comments.includes(comment) ||
+            (editing && !comment.edit)
+        ) {
+            throw new Error("This pull request comment is no longer available.");
+        }
+        if (comment.edit?.saving) {
+            throw new Error("This comment is being saved. Wait for it to finish.");
+        }
+        return resolveDiffMetadata(comment.thread.uri);
+    };
+
     const loadInlineComments = async (
         left: vscode.Uri,
         right: vscode.Uri,
@@ -610,7 +629,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (accountId === undefined && !identityWarningShown) {
             identityWarningShown = true;
             const message =
-                "To show the delete icon on your existing diff comments, reconnect with a Bitbucket API token that includes read:user:bitbucket.";
+                "To show the edit and delete icons on your existing diff comments, reconnect with a Bitbucket API token that includes read:user:bitbucket.";
             output.appendLine(`[${new Date().toISOString()}] ${message}`);
             void vscode.window.showWarningMessage(`DiffSpark: ${message}`);
         }
@@ -1220,6 +1239,63 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         );
 
     context.subscriptions.push(
+        vscode.commands.registerCommand(
+            "bitbucketPrReviewer.editDiffComment",
+            (comment: DiffComment) =>
+                runAction(() => {
+                    resolveEditableComment(comment);
+                    comment.edit = {original: comment.body, saving: false};
+                    comment.mode = vscode.CommentMode.Editing;
+                    comment.contextValue = "diffsparkEditingComment";
+                    comment.thread.comments = [...comment.thread.comments];
+                }),
+        ),
+        vscode.commands.registerCommand(
+            "bitbucketPrReviewer.saveDiffComment",
+            (comment: DiffComment) =>
+                runAction(async () => {
+                    const metadata = resolveEditableComment(comment, true);
+                    const edit = comment.edit!;
+                    edit.saving = true;
+                    try {
+                        const text = commentText(comment);
+                        const updated = await getClient().updateComment(
+                            metadata.bitbucketRepository,
+                            metadata.pullRequestId,
+                            comment.bitbucketId,
+                            text,
+                        );
+                        comment.body = new vscode.MarkdownString(
+                            updated.content?.raw ?? text,
+                        );
+                        comment.mode = vscode.CommentMode.Preview;
+                        comment.contextValue = "diffsparkOwnComment";
+                        delete comment.edit;
+                        comment.thread.comments = [...comment.thread.comments];
+                        provider.refresh();
+                    } catch (error) {
+                        // VS Code closes the editor on submit; a new comment object reopens it.
+                        comment.thread.comments = comment.thread.comments.map((item) =>
+                            item === comment ? {...comment} : item,
+                        );
+                        throw error;
+                    } finally {
+                        edit.saving = false;
+                    }
+                }),
+        ),
+        vscode.commands.registerCommand(
+            "bitbucketPrReviewer.cancelDiffCommentEdit",
+            (comment: DiffComment) =>
+                runAction(() => {
+                    resolveEditableComment(comment, true);
+                    comment.body = comment.edit!.original;
+                    comment.mode = vscode.CommentMode.Preview;
+                    comment.contextValue = "diffsparkOwnComment";
+                    delete comment.edit;
+                    comment.thread.comments = [...comment.thread.comments];
+                }),
+        ),
         vscode.commands.registerCommand(
             "bitbucketPrReviewer.deleteDiffComment",
             (comment: DiffComment) =>

@@ -83,6 +83,7 @@ function harness() {
     const threads = [];
     const errors = [];
     const deletions = [];
+    const updates = [];
     const messages = [];
     const warnings = [];
     const state = {
@@ -123,6 +124,15 @@ function harness() {
         getFileConflicts: async () => state.conflicts,
         getFileComparison: async () => ({before: "old", after: "new"}),
         createComment: async () => ({id: 20, content: {raw: "New comment"}}),
+        updateComment: async (...args) => {
+            updates.push(args);
+            if (state.failure) throw state.failure;
+            return {
+                ...comments.find((comment) => comment.id === args[2]),
+                id: args[2],
+                content: {raw: args[3]},
+            };
+        },
         deleteComment: async (...args) => {
             deletions.push(args);
             if (state.failure) throw state.failure;
@@ -130,7 +140,7 @@ function harness() {
     };
     const vscode = {
         ConfigurationTarget: {Global: 1},
-        CommentMode: {Preview: 0},
+        CommentMode: {Preview: 0, Editing: 1},
         EventEmitter: class {
             constructor() {
                 this.listeners = [];
@@ -290,6 +300,7 @@ function harness() {
         threads,
         errors,
         deletions,
+        updates,
         messages,
         warnings,
         state,
@@ -660,6 +671,159 @@ test("new native comments immediately expose the delete action", async () => {
     assert.deepEqual(h.deletions, [[repository, 42, 20]]);
 });
 
+test("native diff edits an existing comment in place and cancels back to the last saved Markdown", async () => {
+    const h = harness();
+    await h.openDiff();
+    const thread = h.threads[0];
+    const originalComments = [...thread.comments];
+    const comment = thread.comments[0];
+    const edit = h.commands.get("bitbucketPrReviewer.editDiffComment");
+    const save = h.commands.get("bitbucketPrReviewer.saveDiffComment");
+    const cancel = h.commands.get("bitbucketPrReviewer.cancelDiffCommentEdit");
+
+    await edit(comment);
+    assert.equal(comment.mode, 1);
+    assert.equal(comment.body.value, "My comment");
+    assert.equal(comment.contextValue, "diffsparkEditingComment");
+    comment.body = new h.overrides.vscode.MarkdownString("Discard this change");
+    await cancel(comment);
+    assert.equal(comment.body.value, "My comment");
+    assert.equal(comment.mode, 0);
+    assert.equal(h.updates.length, 0);
+
+    await edit(comment);
+    const markdown = "    indented code\n\n**Edited**  \nnext line\n";
+    comment.body = new h.overrides.vscode.MarkdownString(markdown);
+    await save(comment);
+    assert.deepEqual(h.updates, [[repository, 42, 10, markdown]]);
+    assert.equal(comment.body.value, markdown);
+    assert.equal(comment.mode, 0);
+    assert.equal(comment.contextValue, "diffsparkOwnComment");
+    assert.deepEqual(thread.comments, originalComments);
+    assert.equal(thread.disposed, false);
+
+    await edit(comment);
+    comment.body = "Another draft";
+    await cancel(comment);
+    assert.equal(comment.body.value, markdown);
+    assert.deepEqual(h.errors, []);
+});
+
+test("a just-posted native comment is editable even without current account lookup", async () => {
+    const h = harness();
+    h.state.accountId = undefined;
+    await h.openDiff();
+    const thread = h.threads[0];
+    thread.comments = [];
+    await h.commands.get("bitbucketPrReviewer.createDiffComment")({
+        thread,
+        text: "New comment",
+    });
+    const comment = thread.comments[0];
+    await h.commands.get("bitbucketPrReviewer.editDiffComment")(comment);
+    comment.body = "**Corrected** comment";
+    await h.commands.get("bitbucketPrReviewer.saveDiffComment")(comment);
+    assert.deepEqual(h.updates, [[repository, 42, 20, "**Corrected** comment"]]);
+    assert.equal(thread.comments.length, 1);
+    assert.equal(comment.body.value, "**Corrected** comment");
+    assert.equal(comment.mode, 0);
+    assert.deepEqual(h.errors, []);
+});
+
+test("native diff retains edits on API failure and permits retry or cancellation", async () => {
+    const h = harness();
+    await h.openDiff();
+    let comment = h.threads[0].comments[0];
+    const edit = h.commands.get("bitbucketPrReviewer.editDiffComment");
+    const save = h.commands.get("bitbucketPrReviewer.saveDiffComment");
+    await edit(comment);
+    comment.body = "Keep my unsaved changes";
+    h.state.failure = new Error("Permission denied");
+    await save(comment);
+    assert.match(h.errors[0], /Permission denied/);
+    assert.notEqual(
+        h.threads[0].comments[0],
+        comment,
+        "a new node reopens the editor after submit",
+    );
+    comment = h.threads[0].comments[0];
+    assert.equal(comment.bitbucketId, 10);
+    assert.equal(comment.mode, 1);
+    assert.equal(comment.contextValue, "diffsparkEditingComment");
+    assert.equal(comment.body, "Keep my unsaved changes");
+    h.state.failure = undefined;
+    await save(comment);
+    assert.equal(comment.mode, 0);
+    assert.equal(comment.body.value, "Keep my unsaved changes");
+
+    await edit(comment);
+    comment.body = "Failed second edit";
+    h.state.failure = new Error("Network unavailable");
+    await save(comment);
+    comment = h.threads[0].comments[0];
+    await h.commands.get("bitbucketPrReviewer.cancelDiffCommentEdit")(comment);
+    assert.equal(comment.body.value, "Keep my unsaved changes");
+});
+
+test("native editing rejects foreign, stale, and already-saving comments", async () => {
+    const h = harness();
+    await h.openDiff();
+    const thread = h.threads[0];
+    const edit = h.commands.get("bitbucketPrReviewer.editDiffComment");
+    const save = h.commands.get("bitbucketPrReviewer.saveDiffComment");
+    const cancel = h.commands.get("bitbucketPrReviewer.cancelDiffCommentEdit");
+    const foreign = thread.comments[2];
+    await edit(foreign);
+    await save(foreign);
+    await cancel(foreign);
+    await edit({...thread.comments[0]});
+    assert.equal(h.errors.length, 4);
+    assert.equal(h.updates.length, 0);
+    assert.equal(foreign.mode, 0);
+
+    const comment = thread.comments[0];
+    let finish;
+    let writes = 0;
+    h.api.updateComment = () => {
+        writes++;
+        return new Promise((resolve) => {
+            finish = resolve;
+        });
+    };
+    await edit(comment);
+    comment.body = "Saving...";
+    const pending = save(comment);
+    await save(comment);
+    await cancel(comment);
+    assert.match(h.errors.at(-1), /being saved/);
+    assert.equal(writes, 1);
+    assert.equal(comment.mode, 1);
+    finish({id: 10, content: {raw: "Saving..."}});
+    await pending;
+    assert.equal(comment.mode, 0);
+    assert.equal(comment.body.value, "Saving...");
+});
+
+test("manifest exposes Edit in preview and Save/Cancel only while editing an owned comment", () => {
+    const {contributes} = require("../package.json");
+    for (const [command, menu, context] of [
+        ["editDiffComment", "comments/comment/title", "diffsparkOwnComment"],
+        ["saveDiffComment", "comments/comment/context", "diffsparkEditingComment"],
+        ["cancelDiffCommentEdit", "comments/comment/context", "diffsparkEditingComment"],
+    ]) {
+        const id = "bitbucketPrReviewer." + command;
+        assert.ok(contributes.commands.some((entry) => entry.command === id));
+        assert.equal(
+            contributes.menus[menu].find((entry) => entry.command === id)?.when,
+            "commentController == diffspark && comment == " + context,
+        );
+        assert.equal(
+            contributes.menus.commandPalette.find((entry) => entry.command === id)?.when,
+            "false",
+        );
+    }
+});
+
 test("review actions refresh the PR list after successful changes", async () => {
     const h = harness();
     let reviewState = "none";
@@ -763,6 +927,121 @@ test("webview links inline comments and replies to their changed file", async ()
     await view.handleMessage({command: "openCommentFile", commentId: 18});
     await view.handleMessage({command: "openCommentFile", commentId: "10"});
     assert.equal(h.errors.length, 2);
+});
+
+test("webview edits only owned comments and updates Markdown without reloading drafts or replies", async () => {
+    const h = harness();
+    let changes = 0;
+    const view = await h.openWebview(undefined, () => changes++);
+    const html = h.panel.webview.html;
+    assert.match(html, /class="secondary edit-comment" data-comment-id="10"/);
+    assert.match(html, /class="secondary edit-comment" data-comment-id="11"/);
+    assert.doesNotMatch(
+        html,
+        /class="secondary edit-comment" data-comment-id="1[234567]"/,
+    );
+    assert.match(html, /aria-label="Edit comment \(Markdown\)">My comment<\/textarea>/);
+    const reply = view.comments.find((comment) => comment.id === 11);
+    const markdown = "    code\n\n**Edited**\n</textarea><script>alert(1)</script>";
+    await view.handleMessage({command: "updateComment", commentId: 10, markdown});
+    assert.deepEqual(h.updates, [[repository, 42, 10, markdown]]);
+    assert.equal(
+        view.comments.find((comment) => comment.id === 10).content.raw,
+        markdown,
+    );
+    assert.equal(
+        view.comments.find((comment) => comment.id === 11),
+        reply,
+    );
+    assert.equal(changes, 1);
+    assert.equal(h.panel.webview.html, html);
+    assert.equal(h.messages[0].command, "commentUpdated");
+    assert.equal(h.messages[0].commentId, 10);
+    assert.equal(h.messages[0].markdown, markdown);
+    assert.match(h.messages[0].html, /<strong>Edited<\/strong>/);
+    assert.doesNotMatch(h.messages[0].html, /<script>|<textarea>/);
+    assert.deepEqual(h.errors, []);
+
+    const rerendered = view.render(view.comments);
+    assert.match(rerendered, /&lt;\/textarea&gt;&lt;script&gt;/);
+    assert.doesNotThrow(
+        () =>
+            new vm.Script(
+                rerendered.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1],
+            ),
+    );
+});
+
+test("webview rejects invalid or foreign edits and reports failed saves without replacing the original", async () => {
+    const h = harness();
+    const view = await h.openWebview();
+    for (const commentId of [
+        0,
+        -1,
+        1.5,
+        "10",
+        Number.MAX_SAFE_INTEGER + 1,
+        13,
+        12,
+        999,
+    ]) {
+        await view.handleMessage({command: "updateComment", commentId, markdown: "Edit"});
+    }
+    await view.handleMessage({command: "updateComment", commentId: 10, markdown: null});
+    assert.equal(h.errors.length, 9);
+    assert.equal(h.updates.length, 0);
+    h.state.failure = new Error("Permission denied");
+    await view.handleMessage({
+        command: "updateComment",
+        commentId: 10,
+        markdown: "Keep unsaved",
+    });
+    assert.equal(
+        view.comments.find((comment) => comment.id === 10).content.raw,
+        "My comment",
+    );
+    assert.equal(h.errors.at(-1).message, "Permission denied");
+    assert.deepEqual(h.messages.at(-1), {command: "commentUpdateFailed", commentId: 10});
+    assert.equal(
+        h.messages.some((message) => message.command === "commentUpdated"),
+        false,
+    );
+    h.state.failure = undefined;
+    await view.handleMessage({
+        command: "updateComment",
+        commentId: 10,
+        markdown: "Keep unsaved",
+    });
+    assert.equal(
+        view.comments.find((comment) => comment.id === 10).content.raw,
+        "Keep unsaved",
+    );
+});
+
+test("webview can edit immediately after posting even when identity lookup is unavailable", async () => {
+    const h = harness();
+    h.state.accountId = undefined;
+    const stored = [...comments];
+    h.api.getComments = async () => stored;
+    h.api.createComment = async () => {
+        const created = {id: 20, content: {raw: "New comment"}};
+        stored.push(created);
+        return created;
+    };
+    const view = await h.openWebview();
+    assert.doesNotMatch(h.panel.webview.html, /class="secondary edit-comment"/);
+    await view.handleMessage({command: "comment", markdown: "New comment"});
+    assert.match(
+        h.panel.webview.html,
+        /class="secondary edit-comment" data-comment-id="20"/,
+    );
+    await view.handleMessage({
+        command: "updateComment",
+        commentId: 20,
+        markdown: "Edited immediately",
+    });
+    assert.deepEqual(h.updates, [[repository, 42, 20, "Edited immediately"]]);
+    assert.deepEqual(h.errors, []);
 });
 
 test("webview alerts when an open pull request has merge conflicts", async () => {
@@ -953,7 +1232,7 @@ test("manifest puts the trash icon in the preview comment title, not the editing
     const titleAction = contributes.menus["comments/comment/title"].find(
         (command) => command.command === id,
     );
-    assert.equal(titleAction.group, "inline@1");
+    assert.equal(titleAction.group, "inline@2");
     assert.equal(
         titleAction.when,
         "commentController == diffspark && comment == diffsparkOwnComment",

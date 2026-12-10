@@ -52,7 +52,7 @@ export interface PullRequestParticipant {
 
 export type ReviewState = "none" | "approved" | "changes_requested";
 
-export type HttpMethod = "GET" | "POST" | "DELETE";
+export type HttpMethod = "GET" | "POST" | "PUT" | "DELETE";
 
 export interface PullRequestComment {
     id: number;

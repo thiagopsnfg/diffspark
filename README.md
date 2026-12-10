@@ -55,7 +55,7 @@
 | 🔎 **Smart filters & sorting** | Filter by status, drafts, and author (with avatars), and sort by **Recently updated** or **Oldest**. |
 | 🗂️ **Your layout, your flow** | Browse changed files as a folder tree or a flat list. |
 | 🧩 **Native diffs** | Side-by-side diffs in VS Code, including added, removed, renamed, and fork files. |
-| 💬 **Inline discussions** | Read, write, reply to, and delete Markdown comments right on the changed lines. |
+| 💬 **Inline discussions** | Read, write, edit, reply to, and delete Markdown comments right on the changed lines. |
 | ✅ **Review & merge** | Approve, request changes, and merge — and move linked Jira issues automatically. |
 
 <a id="ai-comment-assistant"></a>
@@ -216,6 +216,7 @@ In either layout, newly added files show a green **A** badge and removed files s
 - **Inline comments** on changed lines, with existing discussions shown right in the diff. The PR overview links every inline discussion to its file, and the changed-files list shows a discussion icon for files with comments.
 - **Open the real file** from your checkout, or check out the PR source branch from the diff toolbar. DiffSpark warns before touching a dirty worktree; fork branches require the fork as a Git remote.
 - **Markdown everywhere** — description, comments, and threaded replies.
+- **Edit your own comments** in the diff (pencil icon on hover) or the PR overview (**Edit**), including immediately after posting. **Save** updates the existing Bitbucket comment; **Cancel** restores the original text. Failed saves keep your edits available to retry. Identifying existing comments as yours requires the token's `read:user:bitbucket` scope.
 - **Delete your own comments** (including replies) with the trash icon on hover. Deletion asks for confirmation, and placeholders keep replies intact.
 - **Approve**, **Request changes** (Bitbucket's native status, with an optional explanation), and **Merge** with your choice of strategy, commit message, and source-branch cleanup.
 - **Merge conflict alerts** — open PRs with conflicts show a banner above the description, and every conflicting file gets a ⚠ badge in the changed files list.

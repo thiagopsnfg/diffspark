@@ -59,6 +59,8 @@ export class PullRequestWebview {
     private readonly availableTransitions = new Map<string, Set<string>>();
     private readonly panel: vscode.WebviewPanel;
     private comments: PullRequestComment[] = [];
+    private accountId: string | undefined;
+    private readonly ownCommentIds = new Set<number>();
     private commentLocations = new Map<
         number,
         NonNullable<PullRequestComment["inline"]>
@@ -206,11 +208,13 @@ export class PullRequestWebview {
     }
 
     private async refresh(): Promise<void> {
-        const [comments, reviewState, conflicts] = await Promise.all([
+        const [comments, reviewState, conflicts, accountId] = await Promise.all([
             this.client.getComments(this.repository, this.pullRequest.id),
             this.client.getMyReviewState(this.repository, this.pullRequest.id),
             this.loadConflicts(),
+            this.client.getCurrentAccountId(),
         ]);
+        this.accountId = accountId;
         this.reviewState = reviewState;
         this.commentLocations = getCommentLocations(comments);
         this.comments = comments.filter((comment) => !comment.deleted);
@@ -233,6 +237,13 @@ export class PullRequestWebview {
             this.onError(error);
             return this.conflicts;
         }
+    }
+
+    private canEditComment(comment: PullRequestComment): boolean {
+        return (
+            this.ownCommentIds.has(comment.id) ||
+            (this.accountId !== undefined && comment.user?.account_id === this.accountId)
+        );
     }
 
     private async openCommentFile(commentId: number): Promise<void> {
@@ -415,6 +426,36 @@ export class PullRequestWebview {
                 return;
             }
 
+            if (message.command === "updateComment") {
+                const comment = this.comments.find(
+                    (entry) => entry.id === message.commentId && !entry.deleted,
+                );
+                if (!comment) {
+                    throw new Error("This pull request comment is no longer available.");
+                }
+                if (!this.canEditComment(comment)) {
+                    throw new Error("You can only edit your own comments.");
+                }
+                const updated = await this.client.updateComment(
+                    this.repository,
+                    this.pullRequest.id,
+                    comment.id,
+                    message.markdown,
+                );
+                this.comments = this.comments.map((entry) =>
+                    entry.id === comment.id ? {...entry, ...updated} : entry,
+                );
+                const markdown = updated.content?.raw ?? message.markdown;
+                await this.panel.webview.postMessage({
+                    command: "commentUpdated",
+                    commentId: comment.id,
+                    markdown,
+                    html: renderMarkdown(markdown),
+                });
+                this.onPullRequestChanged();
+                return;
+            }
+
             if (message.command === "deleteComment") {
                 const comment = this.comments.find(
                     (entry) => entry.id === message.commentId && !entry.deleted,
@@ -450,12 +491,13 @@ export class PullRequestWebview {
                 if (!markdownText || markdownText.length > 10_000) {
                     throw new Error("Comments must contain 1–10,000 characters.");
                 }
-                await this.client.createComment(
+                const created = await this.client.createComment(
                     this.repository,
                     this.pullRequest.id,
                     markdownText,
                     message.command === "reply" ? message.parentId : undefined,
                 );
+                this.ownCommentIds.add(created.id);
                 await this.refresh();
                 this.onPullRequestChanged();
                 return;
@@ -464,6 +506,11 @@ export class PullRequestWebview {
             this.onError(error);
             if (message.command === "merge") {
                 await this.panel.webview.postMessage({command: "mergeFailed"});
+            } else if (message.command === "updateComment") {
+                await this.panel.webview.postMessage({
+                    command: "commentUpdateFailed",
+                    commentId: message.commentId,
+                });
             } else if (message.command === "connectJira") {
                 await this.loadMergeOptions();
             } else if (
@@ -681,6 +728,13 @@ export class PullRequestWebview {
                         ? `<button class="secondary reply" data-parent="${comment.id}">Reply</button>`
                         : "";
                 const deleteControl = `<button class="secondary delete-comment" data-comment-id="${comment.id}" aria-label="Delete comment">Delete</button>`;
+                const editable = this.canEditComment(comment);
+                const editControl = editable
+                    ? `<button class="secondary edit-comment" data-comment-id="${comment.id}" aria-label="Edit comment">Edit</button>`
+                    : "";
+                const editor = editable
+                    ? `<form class="comment-editor" data-comment-id="${comment.id}" hidden><textarea maxlength="10000" required aria-label="Edit comment (Markdown)">${escapeHtml(rawMarkdown)}</textarea><div class="actions"><button type="submit">Save</button><button type="button" class="secondary cancel-edit">Cancel</button></div></form>`
+                    : "";
                 const location = this.commentLocations.get(comment.id);
                 const line = location?.to ?? location?.from;
                 const locationLabel =
@@ -691,7 +745,7 @@ export class PullRequestWebview {
                     location === undefined
                         ? ""
                         : `<a href="#comment-${comment.id}" class="comment-file" data-comment-id="${comment.id}" title="Open ${escapeHtml(locationLabel)}">${icon("code")}<span>${escapeHtml(locationLabel)}</span></a>`;
-                return `<article class="comment" id="comment-${comment.id}"${parentId === undefined ? "" : ' data-reply="true"'}><header><div class="comment-heading"><strong>${escapeHtml(comment.user?.display_name ?? "Unknown user")}</strong>${fileLink}</div><span>${escapeHtml(formatDate(comment.created_on))}</span></header><div class="markdown">${content}</div><div class="actions">${replyControl}${deleteControl}</div></article>`;
+                return `<article class="comment" id="comment-${comment.id}"${parentId === undefined ? "" : ' data-reply="true"'}><header><div class="comment-heading"><strong>${escapeHtml(comment.user?.display_name ?? "Unknown user")}</strong>${fileLink}</div><span>${escapeHtml(formatDate(comment.created_on))}</span></header><div class="markdown">${content}</div><div class="actions">${replyControl}${editControl}${deleteControl}</div>${editor}</article>`;
             })
             .join("");
 
@@ -726,6 +780,8 @@ export class PullRequestWebview {
     .actions { gap: .6rem; }
     .comment { margin: .85rem 0 0; padding: .9rem 1rem; border: 1px solid var(--vscode-panel-border); border-radius: 6px; background: var(--vscode-editor-background); }
     .comment[data-reply="true"] { margin-left: 1.5rem; }
+    .comment .actions[hidden] { display: none; }
+    .comment-editor .actions { margin-top: .6rem; }
     .comment header { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; margin-bottom: .6rem; }
     .comment-heading { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; gap: .2rem; }
     .comment-file { display: inline-flex; align-items: center; max-width: 100%; gap: .3rem; color: var(--vscode-textLink-foreground); font-family: var(--vscode-editor-font-family); font-size: .88em; text-decoration: none; }
@@ -983,6 +1039,38 @@ export class PullRequestWebview {
     document.querySelectorAll(".delete-comment").forEach((button) => button.addEventListener("click", () => {
       vscode.postMessage({ command: "deleteComment", commentId: Number(button.dataset.commentId) });
     }));
+    function setCommentEditing(article, editing) {
+      article.querySelector(".markdown").hidden = editing;
+      article.querySelector(".actions").hidden = editing;
+      const editor = article.querySelector(".comment-editor");
+      editor.hidden = !editing;
+      editor.reset();
+      const textarea = editor.querySelector("textarea");
+      textarea.setCustomValidity("");
+      if (editing) textarea.focus();
+      else article.querySelector(".edit-comment").focus();
+    }
+    document.querySelectorAll(".edit-comment").forEach((button) => button.addEventListener("click", () => {
+      setCommentEditing(button.closest(".comment"), true);
+    }));
+    document.querySelectorAll(".comment-editor").forEach((editor) => {
+      const textarea = editor.querySelector("textarea");
+      textarea.addEventListener("input", () => textarea.setCustomValidity(""));
+      editor.querySelector(".cancel-edit").addEventListener("click", () => {
+        setCommentEditing(editor.closest(".comment"), false);
+      });
+      editor.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (textarea.disabled) return;
+        if (!textarea.value.trim() || textarea.value.length > 10000) {
+          textarea.setCustomValidity("Comments must contain 1–10,000 characters.");
+          textarea.reportValidity();
+          return;
+        }
+        editor.querySelectorAll("button, textarea").forEach((control) => { control.disabled = true; });
+        vscode.postMessage({ command: "updateComment", commentId: Number(editor.dataset.commentId), markdown: textarea.value });
+      });
+    });
     document.querySelectorAll(".comment-file").forEach((link) => link.addEventListener("click", (event) => {
       event.preventDefault();
       vscode.postMessage({ command: "openCommentFile", commentId: Number(link.dataset.commentId) });
@@ -1213,6 +1301,20 @@ export class PullRequestWebview {
     });
     window.addEventListener("message", (event) => {
       const message = event.data;
+      if (message.command === "commentUpdated" || message.command === "commentUpdateFailed") {
+        const article = document.getElementById("comment-" + message.commentId);
+        const editor = article?.querySelector(".comment-editor");
+        if (!editor) return;
+        editor.querySelectorAll("button, textarea").forEach((control) => { control.disabled = false; });
+        if (message.command === "commentUpdated") {
+          article.querySelector(".markdown").innerHTML = message.html;
+          editor.querySelector("textarea").defaultValue = message.markdown;
+          setCommentEditing(article, false);
+        } else {
+          editor.querySelector("textarea").focus();
+        }
+        return;
+      }
       if (message.command === "commentDeleted") {
         document.getElementById("comment-" + message.commentId)?.remove();
         if (replyTo === message.commentId) {
@@ -1419,6 +1521,7 @@ export class PullRequestWebview {
 
 type WebviewMessage =
     | {command: "deleteComment"; commentId: number}
+    | {command: "updateComment"; commentId: number; markdown: string}
     | {command: "openCommentFile"; commentId: number}
     | {command: "comment"; markdown: string}
     | {command: "reply"; markdown: string; parentId: number}
@@ -1459,6 +1562,13 @@ function isWebviewMessage(message: unknown): message is WebviewMessage {
         return false;
     }
     const candidate = message as Record<string, unknown>;
+    if (candidate.command === "updateComment") {
+        return (
+            Number.isSafeInteger(candidate.commentId) &&
+            Number(candidate.commentId) > 0 &&
+            typeof candidate.markdown === "string"
+        );
+    }
     if (
         candidate.command === "deleteComment" ||
         candidate.command === "openCommentFile"
