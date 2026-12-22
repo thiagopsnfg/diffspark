@@ -13,6 +13,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Merge conflict alerts**: open pull requests with conflicts show a banner above the description, and each conflicting file is marked with a ⚠ badge in the changed files list.
 - **File change badges**: newly added files show a green `A` badge and removed files show a red `D` badge in tree and list layouts.
 
+### Fixed
+
+- **Bitbucket SSH hosts**: repositories cloned through `ssh.bitbucket.org` or `altssh.bitbucket.org` are now detected.
+- **Repository lookup message**: the view no longer stays on "Looking for a Bitbucket repository…" when no Bitbucket remote is found.
+
 ## [0.1.0] - 2026-10-29
 
 Initial release.

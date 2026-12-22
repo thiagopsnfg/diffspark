@@ -1,6 +1,11 @@
 import type {BitbucketRepository} from "./types";
 
-const BITBUCKET_HOST = "bitbucket.org";
+// Bitbucket Cloud also serves Git over dedicated SSH hosts.
+const BITBUCKET_HOSTS = new Set([
+    "bitbucket.org",
+    "ssh.bitbucket.org",
+    "altssh.bitbucket.org",
+]);
 
 export function parseBitbucketRemoteUrl(
     remoteUrl: string,
@@ -25,7 +30,7 @@ export function parseBitbucketRemoteUrl(
         }
     }
 
-    if (hostname.toLowerCase() !== BITBUCKET_HOST) {
+    if (!BITBUCKET_HOSTS.has(hostname.toLowerCase())) {
         return undefined;
     }
 

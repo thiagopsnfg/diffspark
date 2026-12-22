@@ -489,7 +489,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 treeView!.message = "Looking for a Bitbucket repository…";
             }
             const candidates = await getCandidates();
-            if (candidates.length === 0 || selectedRepository) {
+            if (selectedRepository) {
+                return;
+            }
+            if (candidates.length === 0) {
+                treeView!.message =
+                    "No open Git repository has a Bitbucket Cloud remote.";
                 return;
             }
             const activeUri = vscode.window.activeTextEditor?.document.uri;

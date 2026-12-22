@@ -170,7 +170,21 @@ test("parses HTTPS and SSH Bitbucket remotes", () => {
     );
 });
 
+test("parses remotes that use the dedicated Bitbucket SSH hosts", () => {
+    for (const remoteUrl of [
+        "git@ssh.bitbucket.org:iptvplatform/iptv-dashboard.git",
+        "ssh://git@ssh.bitbucket.org/iptvplatform/iptv-dashboard.git",
+        "ssh://git@altssh.bitbucket.org:443/iptvplatform/iptv-dashboard.git",
+    ]) {
+        assert.deepEqual(parseBitbucketRemoteUrl(remoteUrl), repository);
+    }
+});
+
 test("rejects other hosts and malformed Bitbucket paths", () => {
+    assert.equal(
+        parseBitbucketRemoteUrl("git@evil-bitbucket.org:iptvplatform/tms.git"),
+        undefined,
+    );
     assert.equal(
         parseBitbucketRemoteUrl("git@github.com:iptvplatform/iptv-dashboard.git"),
         undefined,
