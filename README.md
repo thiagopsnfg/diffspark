@@ -252,6 +252,7 @@ Optional. Run **DiffSpark: Connect Jira** and enter your Jira Cloud site URL (`*
 | Command | Description |
 | --- | --- |
 | `DiffSpark: Connect` | Connect to Bitbucket Cloud. |
+| `DiffSpark: Copy Bitbucket API Token` | Copy the saved Bitbucket token to the clipboard, after confirmation. |
 | `DiffSpark: Connect Jira` | Connect to Jira Cloud (optional). |
 | `DiffSpark: Refresh` | Reload pull requests. |
 | `DiffSpark: Select Repository` | Choose which open repository to review. |

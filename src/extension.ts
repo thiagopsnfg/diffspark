@@ -246,6 +246,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return true;
     };
 
+    const copyApiToken = async (): Promise<void> => {
+        const apiToken = await context.secrets.get(TOKEN_SECRET);
+        if (!apiToken) {
+            void vscode.window.showWarningMessage(
+                "DiffSpark: no Bitbucket API token is saved. Run DiffSpark: Connect first.",
+            );
+            return;
+        }
+        const copy = "Copy token";
+        const choice = await vscode.window.showWarningMessage(
+            "Copy the saved Bitbucket API token to the clipboard?",
+            {
+                modal: true,
+                detail: "Anyone with this token can access Bitbucket as you. Store it only in a password manager.",
+            },
+            copy,
+        );
+        if (choice !== copy) {
+            return;
+        }
+        await vscode.env.clipboard.writeText(apiToken);
+        void vscode.window.showInformationMessage(
+            "DiffSpark: Bitbucket API token copied to the clipboard.",
+        );
+    };
+
     const connectJira = async (): Promise<boolean> => {
         const siteUrl = await vscode.window.showInputBox({
             prompt: "Jira Cloud site URL",
@@ -1660,6 +1686,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     await refresh();
                 }
             }),
+        ),
+        vscode.commands.registerCommand("bitbucketPrReviewer.copyApiToken", () =>
+            runAction(copyApiToken),
         ),
         vscode.commands.registerCommand("bitbucketPrReviewer.connectJira", () =>
             runAction(async () => {
